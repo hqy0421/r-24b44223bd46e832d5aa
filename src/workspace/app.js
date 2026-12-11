@@ -1,10 +1,10 @@
 import {createSheet} from '../editor/sheet.js';
 import {
-  describeFocus, focusEntry, installEditorKeys, observePlacement, sequenceFocus
+  describeFocus, focusEntry, installEditorKeys, observePlacement, restoreFocus, sequenceFocus
 } from '../editor/focus.js';
 import {createHandoff} from '../handoff/dialog.js';
 import {createLab} from '../lab/lab.js';
-import {resolveIndex} from '../model/queries.js';
+import {focusFallbackNotice, resolveFocusPosition, resolveIndex} from '../model/queries.js';
 import {displayStatus, FIELD_LABELS} from '../model/schema.js';
 import {ReviewSession, tally} from '../model/session.js';
 import {element, panelTitle} from '../ui/dom.js';
@@ -25,17 +25,49 @@ export function createWorkspace(root, sample, storage) {
     handoff.refresh();
   }
 
+  // 依据按组焦点记忆恢复落点；条目被筛掉或字段隐藏时启用同组替代位置并明确告知。
+  function restoreGroupFocus(groupId, desired, {announceRestored = false} = {}) {
+    const position = resolveFocusPosition(session, groupId, desired);
+    if (!position) {
+      notice.tell(session.group.label + '校样当前视图没有可定位的条目');
+      return null;
+    }
+    const landed = restoreFocus(sheet.grid, position);
+    if (!landed) {
+      notice.tell('当前版面未显示 ' + position.entryId);
+      return null;
+    }
+    const fallback = focusFallbackNotice(position, desired, session.group.label);
+    if (fallback) {
+      notice.tell(fallback);
+    } else if (announceRestored) {
+      notice.tell('回到 ' + position.entryId + ' 的' + FIELD_LABELS[position.field]);
+    }
+    if (landed.fieldFallback && !position.reasons.includes('field-hidden')) {
+      notice.tell(session.group.label + '校样：原字段在当前版面不可用，改聚焦 ' +
+        FIELD_LABELS[landed.field]);
+    }
+    session.rememberFocus(groupId, landed.entryId, landed.field);
+    return landed;
+  }
+
   function switchGroup(id, {silent = false, keyboard = false} = {}) {
     if (!session.selectGroup(id)) return false;
     repaint();
     inspector.groupDetail();
     if (!silent) {
-      notice.tell('已打开' + session.group.label + '校样');
       inspector.activity.add('切换到 ' + session.group.label);
     }
     if (keyboard) {
-      const first = session.viewEntries[0];
-      if (first) focusEntry(sheet.grid, first.id);
+      const memory = session.recallFocus(id);
+      if (memory) {
+        restoreGroupFocus(id, memory);
+      } else {
+        const first = session.viewEntries[0];
+        if (first) focusEntry(sheet.grid, first.id);
+      }
+    } else if (!silent) {
+      notice.tell('已打开' + session.group.label + '校样');
     }
     return true;
   }
@@ -51,6 +83,7 @@ export function createWorkspace(root, sample, storage) {
 
   function locate(entryId, field = 'value') {
     const landed = focusEntry(sheet.grid, entryId, field);
+    if (landed) session.rememberFocus(session.groupId, entryId, field);
     notice.tell(landed ? '定位到 ' + entryId : '当前版面未显示 ' + entryId);
     return landed;
   }
@@ -192,7 +225,7 @@ export function createWorkspace(root, sample, storage) {
     onImport(resume) {
       repaint();
       inspector.groupDetail();
-      locate(resume.entryId, resume.field);
+      restoreGroupFocus(resume.groupId, resume, {announceRestored: true});
     }
   });
 
@@ -223,7 +256,13 @@ export function createWorkspace(root, sample, storage) {
     finishNote
   });
 
-  sheet.grid.addEventListener('focusin', event => inspector.focusDetail(describeFocus(event.target)));
+  sheet.grid.addEventListener('focusin', event => {
+    const focus = describeFocus(event.target);
+    inspector.focusDetail(focus);
+    if (focus?.source === 'working') {
+      session.rememberFocus(session.groupId, focus.entryId, focus.field);
+    }
+  });
   repaint();
   inspector.groupDetail();
 }

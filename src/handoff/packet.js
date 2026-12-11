@@ -1,4 +1,4 @@
-import {FIELD_LABELS, visibleFields} from '../model/schema.js';
+import {FIELD_LABELS, FOCUS_FIELDS, visibleFields} from '../model/schema.js';
 import {handoffBudget} from '../lab/budget.js';
 
 export const FORMAT = 'accessible-focus-cost/proof-handoff@1';
@@ -42,7 +42,10 @@ export function listRows(session, scope) {
     });
 }
 
-export function startOfGroup(session) {
+// 交接续审位置：优先取该组最后审读的条目与字段，缺省才回到组开头。
+export function currentResume(session) {
+  const memory = session.recallFocus(session.groupId);
+  if (memory) return {groupId: session.groupId, entryId: memory.entryId, field: memory.field};
   return {
     groupId: session.groupId,
     entryId: session.group.entries[0].id,
@@ -66,7 +69,8 @@ export function createPacket(session, {scope, evaluation, pages}) {
       fieldMode: session.fieldMode,
       revision: session.revision
     },
-    resume: startOfGroup(session),
+    resume: currentResume(session),
+    focusMemory: [...session.focusMemory].map(([groupId, position]) => ({groupId, ...position})),
     records: listRows(session, scope),
     mandatoryChecks: visibleFields(session.fieldMode).map(key => ({
       key,
@@ -88,15 +92,32 @@ export function readPacket(value, sample) {
   if (!group || !Array.isArray(value.records)) throw new Error('交接组或交接条目不完整');
   const known = new Set(group.entries.map(entry => entry.id));
   const records = value.records.filter(record => known.has(record?.id));
+  const resumeField = FOCUS_FIELDS.includes(value.resume?.field) ? value.resume.field : 'value';
   const resume = value.resume?.groupId === group.id && known.has(value.resume?.entryId)
-    ? value.resume
+    ? {groupId: group.id, entryId: value.resume.entryId, field: resumeField}
     : {groupId: group.id, entryId: group.entries[0].id, field: 'value'};
-  return {group, records, resume, layout: value.settings?.layout};
+  const focusMemory = Array.isArray(value.focusMemory)
+    ? value.focusMemory.filter(item =>
+      typeof item?.groupId === 'string' &&
+      sample.groups.some(candidate => candidate.id === item.groupId) &&
+      FOCUS_FIELDS.includes(item.field) &&
+      sample.groups.find(candidate => candidate.id === item.groupId)
+        .entries.some(entry => entry.id === item.entryId))
+    : [];
+  return {
+    group,
+    records,
+    resume,
+    focusMemory,
+    layout: value.settings?.layout,
+    fieldMode: value.settings?.fieldMode
+  };
 }
 
 export function applyPacket(session, parsed) {
   session.selectGroup(parsed.group.id);
   session.setPreference('layout', parsed.layout);
+  if (parsed.fieldMode) session.setPreference('fieldMode', parsed.fieldMode);
   session.setPreference('filter', 'all');
   for (const record of parsed.records) {
     if (Array.isArray(record.fields)) {
@@ -107,6 +128,9 @@ export function applyPacket(session, parsed) {
     if (typeof record.disposition === 'string') {
       session.update(record.id, 'disposition', record.disposition);
     }
+  }
+  for (const item of parsed.focusMemory) {
+    session.rememberFocus(item.groupId, item.entryId, item.field);
   }
   return parsed.resume;
 }

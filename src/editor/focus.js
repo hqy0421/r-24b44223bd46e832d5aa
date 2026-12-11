@@ -31,6 +31,27 @@ export function focusEntry(grid, entryId, fieldName = 'value') {
   return document.activeElement === target;
 }
 
+// 按已折算好的位置聚焦；若控件在当前版面缺失，再就地回退到同卡片的可编辑字段。
+export function restoreFocus(grid, position) {
+  if (!position) return null;
+  let target = fieldTarget(grid, position.entryId, position.field);
+  let fieldFallback = false;
+  if (!target) {
+    const card = grid.querySelector('[data-proof-card="' + position.entryId + '"]');
+    target = card?.querySelector('[data-editor-field]') ?? null;
+    fieldFallback = !!target;
+  }
+  if (!target) return null;
+  target.focus({preventScroll: true});
+  target.scrollIntoView({block: 'start', inline: 'nearest'});
+  if (document.activeElement !== target) return null;
+  return {
+    entryId: target.dataset.entryId,
+    field: target.dataset.editorField,
+    fieldFallback
+  };
+}
+
 export function sequenceFocus(grid, entries, active, offset) {
   if (!entries.length) return null;
   const current = describeFocus(active);

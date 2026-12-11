@@ -1,11 +1,15 @@
 export const FIELD_ORDER = ['value', 'unit', 'uncertainty', 'flag', 'note'];
 
+// 卡片上可承接焦点的编辑控件：五个校核字段外加处理状态下拉。
+export const FOCUS_FIELDS = [...FIELD_ORDER, 'disposition'];
+
 export const FIELD_LABELS = Object.freeze({
   value: '拟改值',
   unit: '拟改单元',
   uncertainty: '不确定度',
   flag: '疑点类别',
-  note: '校注'
+  note: '校注',
+  disposition: '处理状态'
 });
 
 export const DISPOSITIONS = [

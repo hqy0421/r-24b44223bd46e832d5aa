@@ -8,7 +8,7 @@ function keyboardHelp() {
       element('dt', {}, 'Tab / Shift+Tab'),
       element('dd', {}, '移动到下一个或上一个控件'),
       element('dt', {}, 'Alt+↑ / Alt+↓'),
-      element('dd', {}, '切换前一采样组或后一采样组'),
+      element('dd', {}, '切换前一采样组或后一采样组，返回某组时回到该组最后审读的条目和字段'),
       element('dt', {}, 'Alt+← / Alt+→'),
       element('dd', {}, '前后巡读校样条目'),
       element('dt', {}, 'Ctrl+Enter'),

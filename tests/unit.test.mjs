@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import test from 'node:test';
-import {resolveIndex, searchEntries} from '../src/model/queries.js';
+import {resolveFocusPosition, resolveIndex, searchEntries} from '../src/model/queries.js';
 import {readSample} from '../src/model/schema.js';
 import {findIssues, ReviewSession, tally} from '../src/model/session.js';
 import {evaluateBudget, groupStats, normalizeBudget} from '../src/lab/budget.js';
 import {captureResourceReceipt} from '../src/lab/receipt.js';
-import {applyPacket, createPacket, listRows, readPacket} from '../src/handoff/packet.js';
+import {applyPacket, createPacket, currentResume, listRows, readPacket} from '../src/handoff/packet.js';
 import {dividePages} from '../src/handoff/pages.js';
 
 const payload = JSON.parse(await readFile(new URL('../samples/estuary.json', import.meta.url), 'utf8'));
@@ -60,19 +60,95 @@ test('当前组和跨组检索按审改结果找条目', () => {
   assert.equal(searchEntries(session, '盐度 回查专用字样')[0].entry.id, 'S02');
 });
 
-test('交接包可回读工作值，分页恰好覆盖条目', () => {
+test('交接包记录交接当时的焦点位置，回读后从准确条目和字段继续', () => {
   const session = new ReviewSession(sample);
   session.update('S05', 'unit', 'mS/cm');
+  session.rememberFocus('salinity', 'S05', 'unit');
   const questions = listRows(session, 'question');
   const pages = dividePages(questions, session.layout);
   assert.deepEqual(pages.flatMap(page => page.ids), ['S05', 'S14', 'S23', 'S32']);
   const packet = createPacket(session, {scope: 'question', evaluation: null, pages});
+  assert.deepEqual(packet.resume, {groupId: 'salinity', entryId: 'S05', field: 'unit'});
+  assert.deepEqual(currentResume(session), packet.resume);
   const receiver = new ReviewSession(sample);
   const parsed = readPacket(packet, sample);
   const resume = applyPacket(receiver, parsed);
-  assert.equal(resume.entryId, 'S01');
+  assert.deepEqual(resume, {groupId: 'salinity', entryId: 'S05', field: 'unit'});
+  assert.equal(receiver.recallFocus('salinity').field, 'unit');
   assert.equal(receiver.working(receiver.group.entries[4]).unit, 'mS/cm');
   assert.throws(() => readPacket({...packet, proof: {id: 'different'}}, sample), /版次不符/);
+});
+
+test('按组焦点记忆随本地会话保存并在复开时恢复', () => {
+  const store = memoryStore();
+  const session = new ReviewSession(sample, store);
+  session.selectGroup('velocity');
+  session.rememberFocus('velocity', 'T11', 'unit');
+  session.rememberFocus('salinity', 'S03', 'note');
+  const reopened = new ReviewSession(sample, store);
+  assert.equal(reopened.groupId, 'velocity');
+  assert.deepEqual(reopened.recallFocus('velocity'), {groupId: 'velocity', entryId: 'T11', field: 'unit'});
+  assert.deepEqual(reopened.recallFocus('salinity'), {groupId: 'salinity', entryId: 'S03', field: 'note'});
+  assert.equal(reopened.recallFocus('sediment'), null);
+  reopened.reset();
+  assert.equal(reopened.recallFocus('velocity'), null);
+});
+
+test('键盘返回时保留原条目原字段；条目被筛掉时回退到同组最近条目', () => {
+  const session = new ReviewSession(sample);
+  session.rememberFocus('salinity', 'S05', 'unit');
+  session.setPreference('filter', 'question');
+  const position = resolveFocusPosition(session, 'salinity', session.recallFocus('salinity'));
+  assert.deepEqual(
+    {entryId: position.entryId, field: position.field},
+    {entryId: 'S05', field: 'unit'}
+  );
+  assert.deepEqual(position.reasons, []);
+
+  session.rememberFocus('salinity', 'S02', 'value');
+  const filtered = resolveFocusPosition(session, 'salinity', session.recallFocus('salinity'));
+  assert.equal(filtered.reasons.includes('entry-filtered'), true);
+  assert.equal(filtered.entryId, 'S05');
+  assert.equal(filtered.field, 'value');
+});
+
+test('原字段被校核字段模式隐藏时改用同条目可见字段，并同时标注两种回退', () => {
+  const session = new ReviewSession(sample);
+  session.rememberFocus('salinity', 'S05', 'unit');
+  session.setPreference('fieldMode', 'primary');
+  const hiddenField = resolveFocusPosition(session, 'salinity', session.recallFocus('salinity'));
+  assert.deepEqual(hiddenField.reasons, ['field-hidden']);
+  assert.equal(hiddenField.entryId, 'S05');
+  assert.equal(hiddenField.field, 'value');
+
+  session.setPreference('filter', 'question');
+  const both = resolveFocusPosition(session, 'salinity', {groupId: 'salinity', entryId: 'S02', field: 'unit'});
+  assert.deepEqual(both.reasons, ['entry-filtered', 'field-hidden']);
+  assert.equal(both.entryId, 'S05');
+  assert.equal(both.field, 'value');
+
+  session.setPreference('filter', 'all');
+  session.setPreference('fieldMode', 'metadata');
+  const metadata = resolveFocusPosition(session, 'salinity', {groupId: 'salinity', entryId: 'S05', field: 'value'});
+  assert.equal(metadata.field, 'unit');
+});
+
+test('交接包携带校核字段模式，非法字段回退到拟改值', () => {
+  const session = new ReviewSession(sample);
+  session.setPreference('fieldMode', 'metadata');
+  session.rememberFocus('salinity', 'S05', 'uncertainty');
+  const packet = createPacket(session, {
+    scope: 'all',
+    evaluation: null,
+    pages: dividePages(listRows(session, 'all'), session.layout)
+  });
+  assert.equal(packet.settings.fieldMode, 'metadata');
+  const tampered = {...packet, resume: {...packet.resume, field: 'bogus'}};
+  const parsed = readPacket(tampered, sample);
+  assert.equal(parsed.resume.field, 'value');
+  const receiver = new ReviewSession(sample);
+  applyPacket(receiver, parsed);
+  assert.equal(receiver.fieldMode, 'metadata');
 });
 
 test('切组预算接受实测列表并汇总，各资源保留可核查体积', () => {

@@ -1,10 +1,10 @@
 import {
-  DENSITIES, DISPOSITIONS, FIELD_MODES, FIELD_ORDER, VIEWS,
+  DENSITIES, DISPOSITIONS, FIELD_MODES, FIELD_ORDER, FOCUS_FIELDS, VIEWS,
   entryKey, matchesChoice, normalizeField, resolveEntry
 } from './schema.js';
 
 const STORAGE_PREFIX = 'accessible-focus-cost/editor/';
-const STORAGE_FORMAT = 1;
+const STORAGE_FORMAT = 2;
 
 export class ReviewSession {
   constructor(sample, storage) {
@@ -22,6 +22,7 @@ export class ReviewSession {
     this.placement = null;
     this.lastTrail = [];
     this.resourceReceipt = null;
+    this.focusMemory = new Map();
     this.restoreLocal();
   }
 
@@ -86,6 +87,23 @@ export class ReviewSession {
     return groups[(index + offset + groups.length) % groups.length];
   }
 
+  // 记下某组最后审读的条目与字段，供键盘返回和交接复开时恢复。
+  rememberFocus(groupId, entryId, field) {
+    const resolved = resolveEntry(this.sample, groupId, entryId);
+    if (!resolved || !FOCUS_FIELDS.includes(field)) return false;
+    this.focusMemory.set(groupId, {entryId, field});
+    this.saveLocal();
+    return true;
+  }
+
+  recallFocus(groupId = this.groupId) {
+    const memory = this.focusMemory.get(groupId);
+    if (!memory) return null;
+    const resolved = resolveEntry(this.sample, groupId, memory.entryId);
+    if (!resolved || !FOCUS_FIELDS.includes(memory.field)) return null;
+    return {groupId, entryId: memory.entryId, field: memory.field};
+  }
+
   setPreference(kind, value) {
     const choices = {layout: DENSITIES, filter: VIEWS, fieldMode: FIELD_MODES};
     if (!choices[kind] || !matchesChoice(choices[kind], value) || this[kind] === value) return false;
@@ -101,7 +119,8 @@ export class ReviewSession {
       layout: this.layout,
       fieldMode: this.fieldMode,
       revision: this.revision,
-      records: [...this.overrides].map(([key, fields]) => ({key, fields}))
+      records: [...this.overrides].map(([key, fields]) => ({key, fields})),
+      focusMemory: [...this.focusMemory].map(([groupId, position]) => ({groupId, ...position}))
     };
   }
 
@@ -130,12 +149,21 @@ export class ReviewSession {
   restoreLocal() {
     try {
       const saved = JSON.parse(this.storage?.getItem(this.storageKey) ?? 'null');
-      if (saved?.version !== STORAGE_FORMAT) return;
+      if (![1, 2].includes(saved?.version)) return;
       this.loadRecords(saved.records);
       if (this.sample.groups.some(group => group.id === saved.groupId)) this.groupId = saved.groupId;
       if (matchesChoice(DENSITIES, saved.layout)) this.layout = saved.layout;
       if (matchesChoice(FIELD_MODES, saved.fieldMode)) this.fieldMode = saved.fieldMode;
       if (Number.isSafeInteger(saved.revision) && saved.revision > 0) this.revision = saved.revision;
+      if (Array.isArray(saved.focusMemory)) {
+        for (const item of saved.focusMemory) {
+          if (typeof item?.groupId === 'string' && typeof item.entryId === 'string' &&
+            FOCUS_FIELDS.includes(item.field) &&
+            resolveEntry(this.sample, item.groupId, item.entryId)) {
+            this.focusMemory.set(item.groupId, {entryId: item.entryId, field: item.field});
+          }
+        }
+      }
     } catch {
       return;
     }
@@ -162,6 +190,7 @@ export class ReviewSession {
     this.placement = null;
     this.lastTrail = [];
     this.resourceReceipt = null;
+    this.focusMemory.clear();
     this.saveLocal();
   }
 }

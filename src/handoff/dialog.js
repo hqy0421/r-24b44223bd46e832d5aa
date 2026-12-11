@@ -1,6 +1,6 @@
 import {formatResume} from '../model/queries.js';
 import {button, downloadJSON, element, field, select, text} from '../ui/dom.js';
-import {applyPacket, createPacket, listRows, readPacket, startOfGroup} from './packet.js';
+import {applyPacket, createPacket, currentResume, listRows, readPacket} from './packet.js';
 import {dividePages, formatPlacement, pagesView, previewTable} from './pages.js';
 import {reviewHandoff} from './review.js';
 
@@ -27,7 +27,7 @@ export function createHandoff({session, onImport, notice, activity, getBudget}) 
     text(info, formatPlacement(session.placement));
     summary.replaceChildren(
       element('strong', {}, String(selected.length) + ' 条 · ' + index.length + ' 页'),
-      element('span', {}, '续审：' + formatResume(session.sample, startOfGroup(session)))
+      element('span', {}, '续审：' + formatResume(session.sample, currentResume(session)))
     );
     pages.replaceChildren(pagesView(index));
     rows.replaceChildren(previewTable(selected));
@@ -94,8 +94,8 @@ export function createHandoff({session, onImport, notice, activity, getBudget}) 
       if (file.size > 2_000_000) throw new Error('交接包超过 2 MB');
       const parsed = readPacket(JSON.parse(await file.text()), session.sample);
       const resume = applyPacket(session, parsed);
-      onImport(resume);
       notice.tell('已打开 ' + parsed.group.label + ' 交接校样');
+      onImport(resume);
       activity.add('读入交接 ' + parsed.group.label + ' · ' + parsed.records.length + ' 条');
     } catch (error) {
       notice.tell('无法打开交接：' + error.message);
